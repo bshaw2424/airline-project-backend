@@ -122,6 +122,11 @@ const tripSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    shareTokenHash: {
+      type: String,
+      select: false,
+      index: { unique: true, sparse: true },
+    },
 
     startDate: {
       type: Date,

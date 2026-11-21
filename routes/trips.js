@@ -3,7 +3,6 @@ const mongoose = require("mongoose");
 const Trip = require("../models/Trip");
 const User = require("../models/User");
 const tripIdeas = require("../data/tripIdeas");
-const { randomUUID } = require("node:crypto");
 const multer = require("multer");
 const sharp = require("sharp");
 const {
@@ -19,6 +18,7 @@ const { mkdtemp, rm, stat } = require("node:fs/promises");
 const { tmpdir } = require("node:os");
 const { extname, join } = require("node:path");
 const { promisify } = require("node:util");
+const { createHash, randomBytes, randomUUID } = require("node:crypto");
 
 const runMediaCommand = promisify(execFile);
 
@@ -61,7 +61,155 @@ const requireAuth = (req, res, next) => {
   next();
 };
 
+// Return the itinerary fields allowed on a shared trip.
+router.get("/shared/:token", async (req, res) => {
+  const { token } = req.params;
+
+  res.set("Cache-Control", "private, no-store");
+  res.set("X-Robots-Tag", "noindex");
+
+  if (!/^[a-f0-9]{64}$/.test(token)) {
+    return res.status(404).json({ message: "Shared itinerary not found." });
+  }
+
+  try {
+    const shareTokenHash = createHash("sha256").update(token).digest("hex");
+    const trip = await Trip.findOne({ shareTokenHash })
+      .select(
+        "name tripStops.name tripStops.city tripStops.state " +
+          "tripStops.country tripStops.airportCode tripStops.order",
+      )
+      .lean();
+
+    if (!trip) {
+      return res.status(404).json({ message: "Shared itinerary not found." });
+    }
+
+    const stops = (trip.tripStops ?? [])
+      .sort((first, second) => (first.order ?? 0) - (second.order ?? 0))
+      .map(stop => ({
+        name: stop.name,
+        city: stop.city,
+        state: stop.state,
+        country: stop.country,
+        airportCode: stop.airportCode,
+      }));
+
+    return res.status(200).json({ name: trip.name, stops });
+  } catch (error) {
+    console.error("Read shared itinerary error:", error.name);
+    return res.status(500).json({ message: "Unable to load this itinerary." });
+  }
+});
+
 router.use(requireAuth);
+
+// Report sharing status for a trip the signed-in user owns.
+router.get("/:id/share", async (req, res) => {
+  const { id } = req.params;
+
+  res.set("Cache-Control", "private, no-store");
+
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({ message: "Invalid trip ID." });
+  }
+
+  try {
+    const trip = await Trip.findOne({ _id: id, user: req.session.userId })
+      .select("_id +shareTokenHash")
+      .lean();
+
+    if (!trip) {
+      return res.status(404).json({ message: "Trip not found." });
+    }
+
+    return res.status(200).json({ active: Boolean(trip.shareTokenHash) });
+  } catch (error) {
+    console.error("Read trip share status error:", error.name);
+    return res.status(500).json({ message: "Unable to check sharing status." });
+  }
+});
+
+// Create one active share link for a trip the signed-in user owns.
+router.post("/:id/share", async (req, res) => {
+  const { id } = req.params;
+  const userId = req.session?.userId;
+
+  res.set("Cache-Control", "private, no-store");
+
+  if (!userId) {
+    return res.status(401).json({ message: "Please log in to share a trip." });
+  }
+
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({ message: "Invalid trip ID." });
+  }
+
+  const ownerFilter = { _id: id, user: userId };
+
+  try {
+    const token = randomBytes(32).toString("hex");
+    const shareTokenHash = createHash("sha256").update(token).digest("hex");
+
+    const result = await Trip.updateOne(
+      { ...ownerFilter, shareTokenHash: { $exists: false } },
+      { $set: { shareTokenHash } },
+    );
+
+    if (result.matchedCount === 0) {
+      const ownedTrip = await Trip.exists(ownerFilter);
+
+      if (!ownedTrip) {
+        return res.status(404).json({ message: "Trip not found." });
+      }
+
+      return res.status(409).json({
+        message: "This trip already has an active share link.",
+      });
+    }
+
+    return res.status(201).json({ token });
+  } catch (error) {
+    console.error("Create trip share link error:", error.name);
+    return res.status(500).json({ message: "Unable to create a share link." });
+  }
+});
+
+// Revoke the active share link for a trip the signed-in user owns.
+router.delete("/:id/share", async (req, res) => {
+  const { id } = req.params;
+  const userId = req.session?.userId;
+
+  res.set("Cache-Control", "private, no-store");
+
+  if (!userId) {
+    return res
+      .status(401)
+      .json({ message: "Please log in to manage sharing." });
+  }
+
+  if (!mongoose.isValidObjectId(id)) {
+    return res.status(400).json({ message: "Invalid trip ID." });
+  }
+
+  try {
+    const result = await Trip.updateOne(
+      { _id: id, user: userId },
+      { $unset: { shareTokenHash: "" } },
+    );
+
+    if (result.matchedCount === 0) {
+      return res.status(404).json({ message: "Trip not found." });
+    }
+
+    return res.status(204).end();
+  } catch (error) {
+    console.error("Revoke trip share link error:", error.name);
+    return res
+      .status(500)
+      .json({ message: "Unable to revoke the share link." });
+  }
+});
 
 // List photos for a stop on a trip owned by the signed-in user.
 router.get("/:id/stops/:stopId/photos", async (req, res) => {
