@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const Trip = require("../models/Trip");
 const User = require("../models/User");
 const tripIdeas = require("../data/tripIdeas");
+const Collection = require("../models/Collections");
 const multer = require("multer");
 const sharp = require("sharp");
 const {
@@ -26,9 +27,9 @@ const router = express.Router();
 
 const MAX_TRIPS_PER_USER = 200;
 const MAX_DESTINATIONS_PER_TRIP = 50;
-const MAX_PHOTOS_PER_STOP = 10;
+const MAX_PHOTOS_PER_STOP = 50;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
-const MAX_VIDEOS_PER_STOP = 30;
+const MAX_VIDEOS_PER_STOP = 50;
 const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
 const MAX_VIDEO_SECONDS = 30;
 
@@ -46,6 +47,72 @@ const spaces = new S3Client({
     secretAccessKey: process.env.SPACES_SECRET,
   },
 });
+
+function validateGettingThere(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { error: "Invalid Getting there details." };
+  }
+
+  const {
+    mode,
+    arrivalAirportCode = "",
+    arrivalAirportName = "",
+    departurePlace = "",
+    note = "",
+  } = value;
+
+  if (mode !== "flight" && mode !== "drive") {
+    return { error: "Choose Flight or Drive for Getting there." };
+  }
+
+  if (typeof note !== "string" || note.trim().length > 300) {
+    return { error: "The travel note must be 300 characters or fewer." };
+  }
+
+  if (mode === "drive") {
+    if (
+      typeof departurePlace !== "string" ||
+      departurePlace.trim().length > 150
+    ) {
+      return { error: "The starting place must be 150 characters or fewer." };
+    }
+
+    return {
+      plan: { mode, departurePlace: departurePlace.trim(), note: note.trim() },
+    };
+  }
+
+  const code =
+    typeof arrivalAirportCode === "string"
+      ? arrivalAirportCode.trim().toUpperCase()
+      : "";
+
+  if (!/^[A-Z0-9]{3}$/.test(code)) {
+    return {
+      error: "Choose an arrival airport with a valid three-character code.",
+    };
+  }
+
+  if (
+    typeof arrivalAirportName !== "string" ||
+    arrivalAirportName.trim().length > 200
+  ) {
+    return {
+      error: "The arrival airport name must be 200 characters or fewer.",
+    };
+  }
+
+  const airportName = arrivalAirportName.trim();
+
+  return {
+    plan: {
+      mode,
+      arrivalAirportCode: code,
+      ...(airportName && { arrivalAirportName: airportName }),
+      note: note.trim(),
+    },
+  };
+}
 
 // --------------------------------------------------
 // AUTHENTICATION
@@ -952,12 +1019,29 @@ router.post("/", async (req, res) => {
       endDate,
       notes = "",
       coverImage = "",
+      collectionId,
+      ideaIds,
     } = req.body ?? {};
 
     if (typeof name !== "string" || !name.trim() || name.trim().length > 100) {
       return res.status(400).json({
         message: "Trip name must be between 1 and 100 characters.",
       });
+    }
+
+    if (collectionId !== undefined || ideaIds !== undefined) {
+      if (
+        typeof collectionId !== "string" ||
+        !mongoose.isValidObjectId(collectionId) ||
+        !Array.isArray(ideaIds) ||
+        !ideaIds.length ||
+        ideaIds.length > tripIdeas.size ||
+        !ideaIds.every(ideaId => tripIdeas.has(ideaId))
+      ) {
+        return res.status(400).json({
+          message: "Choose at least one valid idea from your collection.",
+        });
+      }
     }
 
     if (destinationCode != null && typeof destinationCode !== "string") {
@@ -1051,11 +1135,33 @@ router.post("/", async (req, res) => {
           return { limitReached: true };
         }
 
+        const savedIdeas = [...new Set(ideaIds)];
+
+        if (collectionId) {
+          const collection = await Collection.findOne({
+            _id: collectionId,
+            user: userId,
+          })
+            .select("savedIdeas")
+            .session(session)
+            .lean();
+
+          if (!collection) return { collectionMissing: true };
+
+          const collectionIdeaIds = new Set(collection.savedIdeas);
+
+          if (!savedIdeas.every(ideaId => collectionIdeaIds.has(ideaId))) {
+            return { ideasChanged: true };
+          }
+        }
+
         const trip = new Trip({
           user: userId,
           name: name.trim(),
           destinationCode: code,
           tripStops: [],
+          savedIdeas,
+          sourceCollectionId: collectionId,
           startDate: parsedStartDate,
           endDate: parsedEndDate,
           notes: notes.trim(),
@@ -1079,6 +1185,17 @@ router.post("/", async (req, res) => {
       });
     }
 
+    if (result.collectionMissing) {
+      return res.status(404).json({ message: "Collection not found." });
+    }
+
+    if (result.ideasChanged) {
+      return res.status(409).json({
+        message:
+          "Some ideas are no longer saved. Refresh the collection and try again.",
+      });
+    }
+
     return res.status(201).json({
       message: "Trip created successfully.",
       trip: result.trip,
@@ -1097,7 +1214,6 @@ router.post("/", async (req, res) => {
     });
   }
 });
-
 // --------------------------------------------------
 // GET ALL TRIPS
 // --------------------------------------------------
@@ -1144,8 +1260,16 @@ router.get("/:id", async (req, res) => {
       });
     }
 
+    const sourceCollection = trip.sourceCollectionId
+      ? await Collection.exists({
+          _id: trip.sourceCollectionId,
+          user: req.session.userId,
+        })
+      : null;
+
     return res.status(200).json({
       trip,
+      sourceCollectionId: sourceCollection?._id ?? null,
     });
   } catch (error) {
     console.error("Get single trip error:", error);
@@ -1214,15 +1338,14 @@ router.delete("/:id/ideas/:ideaId", async (req, res) => {
   }
 });
 
-router.post("/:id/ideas/:ideaId/move", async (req, res) => {
+async function moveSavedIdeas(req, res) {
   const { id, ideaId } = req.params;
-  const idea = tripIdeas.get(ideaId);
 
   if (!mongoose.isValidObjectId(id)) {
     return res.status(400).json({ message: "Invalid trip ID." });
   }
 
-  if (!idea) {
+  if (ideaId && !tripIdeas.has(ideaId)) {
     return res.status(400).json({ message: "Choose a valid trip idea." });
   }
 
@@ -1230,21 +1353,56 @@ router.post("/:id/ideas/:ideaId/move", async (req, res) => {
 
   try {
     const trip = await Trip.findOne(ownerFilter)
-      .select("savedIdeas tripStops.order destinations")
+      .select(
+        "savedIdeas tripStops.name tripStops.city tripStops.state " +
+          "tripStops.country tripStops.order destinations",
+      )
       .lean();
 
     if (!trip) {
       return res.status(404).json({ message: "Trip not found." });
     }
 
-    if (!(trip.savedIdeas ?? []).includes(ideaId)) {
-      return res.status(409).json({ message: "This idea is no longer saved." });
+    const savedIds = trip.savedIdeas ?? [];
+    const ideaIds = ideaId
+      ? savedIds.filter(savedId => savedId === ideaId)
+      : [...new Set(savedIds.filter(savedId => tripIdeas.has(savedId)))];
+
+    if (!ideaIds.length) {
+      return res.status(409).json({
+        message: ideaId
+          ? "This idea is no longer saved."
+          : "There are no saved ideas to add.",
+      });
     }
 
     const stops = trip.tripStops ?? [];
+
+    const placeKey = ({ name, city, state, country }) =>
+      JSON.stringify(
+        [name, city, state, country].map(value =>
+          (value ?? "").trim().toLowerCase(),
+        ),
+      );
+
+    const itineraryPlaces = new Set(stops.map(placeKey));
+
+    for (const savedId of ideaIds) {
+      const idea = tripIdeas.get(savedId);
+      const key = placeKey(idea);
+
+      if (itineraryPlaces.has(key)) {
+        return res.status(409).json({
+          message: `${idea.name} is already in this itinerary.`,
+        });
+      }
+
+      itineraryPlaces.add(key);
+    }
+
     const totalStops = stops.length + (trip.destinations?.length ?? 0);
 
-    if (totalStops >= MAX_DESTINATIONS_PER_TRIP) {
+    if (totalStops + ideaIds.length > MAX_DESTINATIONS_PER_TRIP) {
       return res.status(409).json({
         message: `Maximum of ${MAX_DESTINATIONS_PER_TRIP} destinations reached.`,
       });
@@ -1257,15 +1415,16 @@ router.post("/:id/ideas/:ideaId/move", async (req, res) => {
     const updatedTrip = await Trip.findOneAndUpdate(
       {
         ...ownerFilter,
-        savedIdeas: ideaId,
+        savedIdeas: { $all: ideaIds },
         $expr: {
           $and: [
             {
-              $lt: [
+              $lte: [
                 {
                   $add: [
                     { $size: { $ifNull: ["$tripStops", []] } },
                     { $size: { $ifNull: ["$destinations", []] } },
+                    ideaIds.length,
                   ],
                 },
                 MAX_DESTINATIONS_PER_TRIP,
@@ -1280,15 +1439,21 @@ router.post("/:id/ideas/:ideaId/move", async (req, res) => {
       {
         $push: {
           tripStops: {
-            name: idea.name,
-            type: idea.category === "Beaches" ? "custom" : "attraction",
-            city: "San Diego",
-            state: "California",
-            country: "United States",
-            order: lastOrder + 1,
+            $each: ideaIds.map((savedId, index) => {
+              const idea = tripIdeas.get(savedId);
+
+              return {
+                name: idea.name,
+                type: idea.category === "Beaches" ? "custom" : "attraction",
+                city: idea.city,
+                state: idea.state,
+                country: idea.country,
+                order: lastOrder + index + 1,
+              };
+            }),
           },
         },
-        $pull: { savedIdeas: ideaId },
+        $pull: { savedIdeas: { $in: ideaIds } },
       },
       { new: true, runValidators: true },
     );
@@ -1301,10 +1466,15 @@ router.post("/:id/ideas/:ideaId/move", async (req, res) => {
 
     return res.status(201).json({ trip: updatedTrip });
   } catch (error) {
-    console.error("Move trip idea error:", error);
-    return res.status(500).json({ message: "Unable to move this idea." });
+    console.error("Move saved ideas error:", error);
+    return res.status(500).json({
+      message: "Unable to add saved ideas to the itinerary.",
+    });
   }
-});
+}
+
+router.post("/:id/ideas/:ideaId/move", moveSavedIdeas);
+router.post("/:id/ideas/move-all", moveSavedIdeas);
 
 // --------------------------------------------------
 // LEGACY DESTINATIONS
@@ -1472,6 +1642,7 @@ router.post("/:id/stops", async (req, res) => {
       state = "",
       country = "",
       airportCode = "",
+      gettingThere,
     } = req.body || {};
 
     if (!mongoose.isValidObjectId(id)) {
@@ -1520,6 +1691,88 @@ router.post("/:id/stops", async (req, res) => {
       });
     }
 
+    let travelPlan;
+
+    if (gettingThere !== undefined) {
+      if (
+        gettingThere === null ||
+        typeof gettingThere !== "object" ||
+        Array.isArray(gettingThere)
+      ) {
+        return res.status(400).json({
+          message: "Invalid Getting there details.",
+        });
+      }
+
+      const {
+        mode,
+        arrivalAirportCode = "",
+        departurePlace = "",
+        note = "",
+      } = gettingThere;
+
+      if (!["flight", "drive"].includes(mode)) {
+        return res.status(400).json({
+          message: "Choose Flight or Drive for Getting there.",
+        });
+      }
+
+      if (typeof note !== "string" || note.trim().length > 300) {
+        return res.status(400).json({
+          message: "The travel note must be 300 characters or fewer.",
+        });
+      }
+
+      travelPlan = { mode, note: note.trim() };
+
+      if (mode === "flight") {
+        const arrivalCode =
+          typeof arrivalAirportCode === "string"
+            ? arrivalAirportCode.trim().toUpperCase()
+            : "";
+
+        if (!/^[A-Z0-9]{3}$/.test(arrivalCode)) {
+          return res.status(400).json({
+            message:
+              "Choose an arrival airport with a valid three-character code.",
+          });
+        }
+
+        travelPlan.arrivalAirportCode = arrivalCode;
+
+        const { arrivalAirportName = "" } = gettingThere;
+
+        if (
+          typeof arrivalAirportName !== "string" ||
+          arrivalAirportName.trim().length > 200
+        ) {
+          return res.status(400).json({
+            message:
+              "The arrival airport name must be 200 characters or fewer.",
+          });
+        }
+
+        const airportName = arrivalAirportName.trim();
+
+        if (airportName) {
+          travelPlan.arrivalAirportName = airportName;
+        }
+      }
+
+      if (mode === "drive") {
+        if (
+          typeof departurePlace !== "string" ||
+          departurePlace.trim().length > 150
+        ) {
+          return res.status(400).json({
+            message: "The starting place must be 150 characters or fewer.",
+          });
+        }
+
+        travelPlan.departurePlace = departurePlace.trim();
+      }
+    }
+
     const trip = await Trip.findOne({
       _id: id,
       user: req.session.userId,
@@ -1554,6 +1807,7 @@ router.post("/:id/stops", async (req, res) => {
       state: state.trim(),
       country: country.trim(),
       airportCode: code,
+      gettingThere: travelPlan,
       order: nextOrder,
     });
 
@@ -1589,7 +1843,8 @@ router.patch("/:id/stops/:stopId", async (req, res) => {
       });
     }
 
-    const { name, type, city, state, country, airportCode } = req.body || {};
+    const { name, type, city, state, country, airportCode, gettingThere } =
+      req.body || {};
     const updates = {};
 
     if (name !== undefined) {
@@ -1654,7 +1909,29 @@ router.patch("/:id/stops/:stopId", async (req, res) => {
       updates["tripStops.$.airportCode"] = code;
     }
 
-    if (Object.keys(updates).length === 0) {
+    const gettingTherePath = "tripStops.$.gettingThere";
+
+    if (gettingThere !== undefined && gettingThere !== null) {
+      const { plan, error } = validateGettingThere(gettingThere);
+
+      if (error) {
+        return res.status(400).json({ message: error });
+      }
+
+      updates[gettingTherePath] = plan;
+    }
+
+    const update = {};
+
+    if (Object.keys(updates).length > 0) {
+      update.$set = updates;
+    }
+
+    if (gettingThere === null) {
+      update.$unset = { [gettingTherePath]: "" };
+    }
+
+    if (Object.keys(update).length === 0) {
       return res.status(400).json({
         message: "Provide at least one destination field to update.",
       });
@@ -1666,7 +1943,7 @@ router.patch("/:id/stops/:stopId", async (req, res) => {
         user: req.session.userId,
         "tripStops._id": stopId,
       },
-      { $set: updates },
+      update,
       { new: true, runValidators: true },
     );
 

@@ -77,6 +77,11 @@ const collectionSchema = new mongoose.Schema(
       default: [],
     },
 
+    savedIdeas: {
+      type: [String],
+      default: [],
+    },
+
     places: {
       type: [placeSchema],
       default: [],

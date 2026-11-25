@@ -16,9 +16,11 @@ const authRoutes = require("./routes/authRoutes");
 const favoriteRoutes = require("./routes/favoriteRoutes");
 const collectionRoutes = require("./routes/collectionRoutes");
 const tripsRouter = require("./routes/trips");
+const tripIdeas = require("./data/tripIdeas");
 const verifyOrigin = require("./middleware/verifyOrigin");
 const destinationSearchRoutes = require("./routes/destinationSearch");
 const feedbackRoutes = require("./routes/feedback");
+const ideaSearchRoutes = require("./routes/ideaSearch");
 
 const { databaseConnection, MONGODB_URL } = require("./databaseConnect");
 
@@ -125,6 +127,10 @@ app.use("/api/auth", authRoutes);
 app.use("/api/favorites", favoriteRoutes);
 app.use("/api/collections", collectionRoutes);
 app.use("/api/trips", tripsRouter);
+app.use("/api/ideas/search", ideaSearchRoutes);
+app.get("/api/ideas", (req, res) => {
+  res.json({ ideas: Array.from(tripIdeas.values()) });
+});
 // Accept feedback from both signed-in users and guests.
 app.use("/api/feedback", feedbackRoutes);
 

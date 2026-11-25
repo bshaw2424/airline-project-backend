@@ -1,6 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const User = require("../models/User");
+const tripIdeas = require("../data/tripIdeas");
 
 const MAX_COLLECTIONS_PER_USER = 50;
 const MAX_DESTINATIONS_PER_COLLECTION = 200;
@@ -602,5 +603,44 @@ router.delete("/:id/places/:placeId", async (req, res) => {
     });
   }
 });
+
+async function updateSavedIdeas(req, res, update) {
+  const { id } = req.params;
+
+  if (!isValidId(id)) {
+    return res.status(400).json({ message: "Invalid collection ID." });
+  }
+
+  try {
+    const collection = await Collection.findOneAndUpdate(
+      { _id: id, user: req.session.userId },
+      update,
+      { new: true, projection: { savedIdeas: 1 } },
+    );
+
+    if (!collection) {
+      return res.status(404).json({ message: "Collection not found." });
+    }
+
+    return res.json({ savedIdeas: collection.savedIdeas ?? [] });
+  } catch (error) {
+    console.error("Update collection ideas error:", error);
+    return res.status(500).json({ message: "Unable to update saved ideas." });
+  }
+}
+
+router.post("/:id/ideas", (req, res) => {
+  const { ideaId } = req.body ?? {};
+
+  if (!tripIdeas.has(ideaId)) {
+    return res.status(400).json({ message: "Choose a valid idea." });
+  }
+
+  return updateSavedIdeas(req, res, { $addToSet: { savedIdeas: ideaId } });
+});
+
+router.delete("/:id/ideas/:ideaId", (req, res) =>
+  updateSavedIdeas(req, res, { $pull: { savedIdeas: req.params.ideaId } }),
+);
 
 module.exports = router;

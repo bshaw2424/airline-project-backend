@@ -18,6 +18,41 @@ const tripStopMediaSchema = new mongoose.Schema({
   },
 });
 
+const gettingThereSchema = new mongoose.Schema(
+  {
+    mode: {
+      type: String,
+      enum: ["flight", "drive"],
+      required: true,
+    },
+    arrivalAirportCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      match: /^[A-Z0-9]{3}$/,
+      required() {
+        return this.mode === "flight";
+      },
+    },
+    arrivalAirportName: {
+      type: String,
+      trim: true,
+      maxlength: 200,
+    },
+    departurePlace: {
+      type: String,
+      trim: true,
+      maxlength: 150,
+    },
+    note: {
+      type: String,
+      trim: true,
+      maxlength: 300,
+    },
+  },
+  { _id: false },
+);
+
 const tripStopSchema = new mongoose.Schema({
   name: {
     type: String,
@@ -51,6 +86,10 @@ const tripStopSchema = new mongoose.Schema({
     trim: true,
     default: "",
     match: /^[A-Z0-9]{3}$|^$/,
+  },
+  gettingThere: {
+    type: gettingThereSchema,
+    default: undefined,
   },
   order: {
     type: Number,
@@ -110,7 +149,10 @@ const tripSchema = new mongoose.Schema(
       type: [tripStopSchema],
       default: [],
     },
-
+    sourceCollectionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Collection",
+    },
     // IDs of curated places the traveler saved for this trip.
     savedIdeas: {
       type: [
