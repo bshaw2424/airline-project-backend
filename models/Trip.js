@@ -91,6 +91,12 @@ const tripStopSchema = new mongoose.Schema({
     type: gettingThereSchema,
     default: undefined,
   },
+  destinationNote: {
+    type: String,
+    trim: true,
+    default: "",
+    maxlength: 300,
+  },
   order: {
     type: Number,
     default: 0,

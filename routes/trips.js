@@ -1668,6 +1668,7 @@ router.post("/:id/stops", async (req, res) => {
       country = "",
       airportCode = "",
       gettingThere,
+      destinationNote = "",
     } = req.body || {};
 
     if (!mongoose.isValidObjectId(id)) {
@@ -1716,6 +1717,14 @@ router.post("/:id/stops", async (req, res) => {
       });
     }
 
+    if (
+      typeof destinationNote !== "string" ||
+      destinationNote.trim().length > 300
+    ) {
+      return res.status(400).json({
+        message: "The destination note must be 300 characters or fewer.",
+      });
+    }
     let travelPlan;
 
     if (gettingThere !== undefined) {
@@ -1832,6 +1841,7 @@ router.post("/:id/stops", async (req, res) => {
       state: state.trim(),
       country: country.trim(),
       airportCode: code,
+      destinationNote: destinationNote.trim(),
       gettingThere: travelPlan,
       order: nextOrder,
     });
@@ -1868,8 +1878,16 @@ router.patch("/:id/stops/:stopId", async (req, res) => {
       });
     }
 
-    const { name, type, city, state, country, airportCode, gettingThere } =
-      req.body || {};
+    const {
+      name,
+      type,
+      city,
+      state,
+      country,
+      airportCode,
+      gettingThere,
+      destinationNote,
+    } = req.body || {};
     const updates = {};
 
     if (name !== undefined) {
@@ -1932,6 +1950,19 @@ router.patch("/:id/stops/:stopId", async (req, res) => {
       }
 
       updates["tripStops.$.airportCode"] = code;
+    }
+
+    if (destinationNote !== undefined) {
+      if (
+        typeof destinationNote !== "string" ||
+        destinationNote.trim().length > 300
+      ) {
+        return res.status(400).json({
+          message: "The destination note must be 300 characters or fewer.",
+        });
+      }
+
+      updates["tripStops.$.destinationNote"] = destinationNote.trim();
     }
 
     const gettingTherePath = "tripStops.$.gettingThere";
