@@ -143,8 +143,12 @@ router.get("/shared/:token", async (req, res) => {
     const shareTokenHash = createHash("sha256").update(token).digest("hex");
     const trip = await Trip.findOne({ shareTokenHash })
       .select(
-        "name tripStops.name tripStops.city tripStops.state " +
-          "tripStops.country tripStops.airportCode tripStops.order",
+        "name startDate endDate " +
+          "tripStops.name tripStops.city tripStops.state tripStops.country " +
+          "tripStops.airportCode tripStops.order " +
+          "tripStops.gettingThere.mode " +
+          "tripStops.gettingThere.arrivalAirportCode " +
+          "tripStops.gettingThere.arrivalAirportName",
       )
       .lean();
 
@@ -154,15 +158,36 @@ router.get("/shared/:token", async (req, res) => {
 
     const stops = (trip.tripStops ?? [])
       .sort((first, second) => (first.order ?? 0) - (second.order ?? 0))
-      .map(stop => ({
-        name: stop.name,
-        city: stop.city,
-        state: stop.state,
-        country: stop.country,
-        airportCode: stop.airportCode,
-      }));
+      .map(stop => {
+        const gettingThere = stop.gettingThere;
+        let travel = null;
 
-    return res.status(200).json({ name: trip.name, stops });
+        if (gettingThere?.mode === "flight") {
+          travel = {
+            mode: "flight",
+            arrivalAirportCode: gettingThere.arrivalAirportCode ?? "",
+            arrivalAirportName: gettingThere.arrivalAirportName ?? "",
+          };
+        } else if (gettingThere?.mode === "drive") {
+          travel = { mode: "drive" };
+        }
+
+        return {
+          name: stop.name,
+          city: stop.city,
+          state: stop.state,
+          country: stop.country,
+          airportCode: stop.airportCode,
+          gettingThere: travel,
+        };
+      });
+
+    return res.status(200).json({
+      name: trip.name,
+      startDate: trip.startDate ?? null,
+      endDate: trip.endDate ?? null,
+      stops,
+    });
   } catch (error) {
     console.error("Read shared itinerary error:", error.name);
     return res.status(500).json({ message: "Unable to load this itinerary." });
