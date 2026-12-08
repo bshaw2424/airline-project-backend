@@ -1,7 +1,7 @@
 const express = require("express");
 const mongoose = require("mongoose");
 const User = require("../models/User");
-const tripIdeas = require("../data/tripIdeas");
+const TripIdea = require("../models/TripIdea");
 
 const MAX_COLLECTIONS_PER_USER = 50;
 const MAX_DESTINATIONS_PER_COLLECTION = 200;
@@ -629,11 +629,16 @@ async function updateSavedIdeas(req, res, update) {
   }
 }
 
-router.post("/:id/ideas", (req, res) => {
+router.post("/:id/ideas", async (req, res) => {
   const { ideaId } = req.body ?? {};
 
-  if (!tripIdeas.has(ideaId)) {
-    return res.status(400).json({ message: "Choose a valid idea." });
+  try {
+    if (typeof ideaId !== "string" || !ideaId || !(await TripIdea.exists({ _id: ideaId }))) {
+      return res.status(400).json({ message: "Choose a valid idea." });
+    }
+  } catch (error) {
+    console.error("Validate collection idea error:", error);
+    return res.status(500).json({ message: "Unable to update saved ideas." });
   }
 
   return updateSavedIdeas(req, res, { $addToSet: { savedIdeas: ideaId } });

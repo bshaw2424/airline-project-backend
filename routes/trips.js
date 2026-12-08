@@ -2,7 +2,7 @@ const express = require("express");
 const mongoose = require("mongoose");
 const Trip = require("../models/Trip");
 const User = require("../models/User");
-const tripIdeas = require("../data/tripIdeas");
+const TripIdea = require("../models/TripIdea");
 const Collection = require("../models/Collections");
 const multer = require("multer");
 const sharp = require("sharp");
@@ -1060,9 +1060,20 @@ router.post("/", async (req, res) => {
         !mongoose.isValidObjectId(collectionId) ||
         !Array.isArray(ideaIds) ||
         !ideaIds.length ||
-        ideaIds.length > tripIdeas.size ||
-        !ideaIds.every(ideaId => tripIdeas.has(ideaId))
+        !ideaIds.every(ideaId => typeof ideaId === "string" && ideaId)
       ) {
+        return res.status(400).json({
+          message: "Choose at least one valid idea from your collection.",
+        });
+      }
+    }
+
+    if (ideaIds) {
+      const uniqueIds = [...new Set(ideaIds)];
+      const ideaCount = await TripIdea.countDocuments({
+        _id: { $in: uniqueIds },
+      });
+      if (ideaCount !== uniqueIds.length) {
         return res.status(400).json({
           message: "Choose at least one valid idea from your collection.",
         });
@@ -1316,11 +1327,15 @@ router.post("/:id/ideas", async (req, res) => {
     return res.status(400).json({ message: "Invalid trip ID." });
   }
 
-  if (typeof ideaId !== "string" || !tripIdeas.has(ideaId)) {
+  if (typeof ideaId !== "string" || !ideaId) {
     return res.status(400).json({ message: "Choose a valid trip idea." });
   }
 
   try {
+    if (!(await TripIdea.exists({ _id: ideaId }))) {
+      return res.status(400).json({ message: "Choose a valid trip idea." });
+    }
+
     const trip = await Trip.findOneAndUpdate(
       { _id: id, user: req.session.userId },
       { $addToSet: { savedIdeas: ideaId } },
@@ -1370,13 +1385,13 @@ async function moveSavedIdeas(req, res) {
     return res.status(400).json({ message: "Invalid trip ID." });
   }
 
-  if (ideaId && !tripIdeas.has(ideaId)) {
-    return res.status(400).json({ message: "Choose a valid trip idea." });
-  }
-
   const ownerFilter = { _id: id, user: req.session.userId };
 
   try {
+    if (ideaId && !(await TripIdea.exists({ _id: ideaId }))) {
+      return res.status(400).json({ message: "Choose a valid trip idea." });
+    }
+
     const trip = await Trip.findOne(ownerFilter)
       .select(
         "savedIdeas tripStops.name tripStops.city tripStops.state " +
@@ -1389,9 +1404,12 @@ async function moveSavedIdeas(req, res) {
     }
 
     const savedIds = trip.savedIdeas ?? [];
-    const ideaIds = ideaId
+    const requestedIds = ideaId
       ? savedIds.filter(savedId => savedId === ideaId)
-      : [...new Set(savedIds.filter(savedId => tripIdeas.has(savedId)))];
+      : [...new Set(savedIds)];
+    const ideas = await TripIdea.list({ _id: { $in: requestedIds } });
+    const ideasById = new Map(ideas.map(idea => [idea.id, idea]));
+    const ideaIds = requestedIds.filter(savedId => ideasById.has(savedId));
 
     if (!ideaIds.length) {
       return res.status(409).json({
@@ -1413,7 +1431,7 @@ async function moveSavedIdeas(req, res) {
     const itineraryPlaces = new Set(stops.map(placeKey));
 
     for (const savedId of ideaIds) {
-      const idea = tripIdeas.get(savedId);
+      const idea = ideasById.get(savedId);
       const key = placeKey(idea);
 
       if (itineraryPlaces.has(key)) {
@@ -1465,7 +1483,7 @@ async function moveSavedIdeas(req, res) {
         $push: {
           tripStops: {
             $each: ideaIds.map((savedId, index) => {
-              const idea = tripIdeas.get(savedId);
+              const idea = ideasById.get(savedId);
 
               return {
                 name: idea.name,

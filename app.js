@@ -16,13 +16,13 @@ const authRoutes = require("./routes/authRoutes");
 const favoriteRoutes = require("./routes/favoriteRoutes");
 const collectionRoutes = require("./routes/collectionRoutes");
 const tripsRouter = require("./routes/trips");
-const tripIdeas = require("./data/tripIdeas");
+const TripIdea = require("./models/TripIdea");
+const seedTripIdeas = require("./data/seedTripIdeas");
 const verifyOrigin = require("./middleware/verifyOrigin");
 const allowedOrigins = require("./config/allowedOrigins");
 const destinationSearchRoutes = require("./routes/destinationSearch");
 const feedbackRoutes = require("./routes/feedback");
 const ideaSearchRoutes = require("./routes/ideaSearch");
-
 const { databaseConnection, MONGODB_URL } = require("./databaseConnect");
 
 const app = express();
@@ -129,8 +129,13 @@ app.use("/api/favorites", favoriteRoutes);
 app.use("/api/collections", collectionRoutes);
 app.use("/api/trips", tripsRouter);
 app.use("/api/ideas/search", ideaSearchRoutes);
-app.get("/api/ideas", (req, res) => {
-  res.json({ ideas: Array.from(tripIdeas.values()) });
+app.get("/api/ideas", async (req, res) => {
+  try {
+    return res.json({ ideas: await TripIdea.list() });
+  } catch (error) {
+    console.error("Load idea catalog error:", error);
+    return res.status(500).json({ message: "Unable to load ideas." });
+  }
 });
 // Accept feedback from both signed-in users and guests.
 app.use("/api/feedback", feedbackRoutes);
@@ -146,6 +151,7 @@ app.use("/api/destinations", destinationSearchRoutes);
 
 // Start only after MongoDB connects.
 databaseConnection
+  .then(seedTripIdeas)
   .then(() => {
     app.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
