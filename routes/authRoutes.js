@@ -5,6 +5,7 @@ const rateLimit = require("express-rate-limit");
 const User = require("../models/User");
 const Trip = require("../models/Trip");
 const Collection = require("../models/Collections");
+const verifyOrigin = require("../middleware/verifyOrigin");
 const { createHash, randomBytes } = require("node:crypto");
 
 const router = express.Router();
@@ -21,19 +22,6 @@ const authLimiter = rateLimit({
     message: "Too many attempts. Please try again later.",
   },
 });
-
-// Require the configured frontend origin for auth requests that change state.
-function verifyOrigin(req, res, next) {
-  const origin = req.get("Origin");
-
-  if (!origin || origin !== process.env.CLIENT_URL) {
-    return res.status(403).json({
-      message: "Request origin not allowed.",
-    });
-  }
-
-  next();
-}
 
 // The current-user lookup is read-only. All other methods go through the check.
 router.use((req, res, next) => {

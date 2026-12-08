@@ -18,6 +18,7 @@ const collectionRoutes = require("./routes/collectionRoutes");
 const tripsRouter = require("./routes/trips");
 const tripIdeas = require("./data/tripIdeas");
 const verifyOrigin = require("./middleware/verifyOrigin");
+const allowedOrigins = require("./config/allowedOrigins");
 const destinationSearchRoutes = require("./routes/destinationSearch");
 const feedbackRoutes = require("./routes/feedback");
 const ideaSearchRoutes = require("./routes/ideaSearch");
@@ -59,7 +60,7 @@ app.use(methodOverride("_method"));
 // Allow requests from your React frontend.
 app.use(
   cors({
-    origin: process.env.CLIENT_URL,
+    origin: allowedOrigins,
     credentials: true,
   }),
 );
