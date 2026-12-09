@@ -5,8 +5,20 @@ const destinations = [
     city: "San Diego",
     state: "California",
     ideas: [
-      ["san-diego-mission-beach", "Mission Beach", "Beaches"],
-      ["san-diego-la-jolla-shores", "La Jolla Shores", "Beaches"],
+      [
+        "san-diego-mission-beach",
+        "Mission Beach",
+        "Beaches",
+        undefined,
+        "Mission Beach",
+      ],
+      [
+        "san-diego-la-jolla-shores",
+        "La Jolla Shores",
+        "Beaches",
+        undefined,
+        "La Jolla",
+      ],
       ["san-diego-balboa-park", "Balboa Park", "Attractions"],
       ["san-diego-uss-midway-museum", "USS Midway Museum", "Attractions"],
       [
@@ -63,10 +75,11 @@ const destinations = [
   },
 ];
 
-// Existing saves reference these IDs. Seed missing records without replacing edits.
+// Existing saves reference these IDs. Insert missing records and update
+// neighborhood labels for ideas that have one.
 module.exports = async function seedTripIdeas() {
   const ideas = destinations.flatMap(({ city, state, ideas }) =>
-    ideas.map(([id, name, category, tags]) => ({
+    ideas.map(([id, name, category, tags, neighborhood]) => ({
       id,
       name,
       category,
@@ -74,6 +87,7 @@ module.exports = async function seedTripIdeas() {
       state,
       country: "United States",
       ...(tags ? { tags } : {}),
+      ...(neighborhood ? { neighborhood } : {}),
     })),
   );
 
@@ -83,10 +97,13 @@ module.exports = async function seedTripIdeas() {
   ];
 
   await TripIdea.bulkWrite(
-    orderedIdeas.map(({ id, ...idea }, displayOrder) => ({
+    orderedIdeas.map(({ id, neighborhood, ...idea }, displayOrder) => ({
       updateOne: {
         filter: { _id: id },
-        update: { $setOnInsert: { ...idea, displayOrder } },
+        update: {
+          $setOnInsert: { ...idea, displayOrder },
+          ...(neighborhood ? { $set: { neighborhood } } : {}),
+        },
         upsert: true,
       },
     })),
