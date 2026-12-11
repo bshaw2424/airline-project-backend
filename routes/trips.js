@@ -30,8 +30,9 @@ const MAX_DESTINATIONS_PER_TRIP = 50;
 const MAX_PHOTOS_PER_STOP = 50;
 const MAX_PHOTO_BYTES = 5 * 1024 * 1024;
 const MAX_VIDEOS_PER_STOP = 50;
-const MAX_VIDEO_BYTES = 25 * 1024 * 1024;
-const MAX_VIDEO_SECONDS = 30;
+const MAX_VIDEO_MIB = 100;
+const MAX_VIDEO_BYTES = MAX_VIDEO_MIB * 1024 * 1024;
+const MAX_VIDEO_SECONDS = 120;
 
 const uploadStopPhoto = multer({
   storage: multer.memoryStorage(),
@@ -737,6 +738,7 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
 
   const tripFilter = { _id: id, user: req.session.userId };
   let tempDirectory;
+  const uploadStartedAt = Date.now();
 
   try {
     const trip = await Trip.findOne({
@@ -763,7 +765,7 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
 
     const uploadVideo = multer({
       dest: tempDirectory,
-      limits: { fileSize: MAX_VIDEO_BYTES, files: 1, fields: 0 },
+      limits: { fileSize: MAX_VIDEO_BYTES + 1, files: 1, fields: 0 },
     }).single("video");
 
     await new Promise((resolve, reject) => {
@@ -773,6 +775,7 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
       });
     });
 
+    const uploadFinishedAt = Date.now();
     const extension = extname(req.file?.originalname ?? "").toLowerCase();
 
     if (!req.file || ![".mp4", ".mov"].includes(extension)) {
@@ -850,7 +853,11 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
           "-c:v",
           "libx264",
           "-preset",
-          "fast",
+          "veryfast",
+          "-maxrate",
+          "5M",
+          "-bufsize",
+          "10M",
           "-pix_fmt",
           "yuv420p",
           "-c:a",
@@ -903,10 +910,25 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
     } catch (error) {
       if (error.code === "ENOENT") throw error;
 
+      console.warn("Trip video processing failed:", {
+        code: error.code,
+        signal: error.signal,
+        inputBytes: req.file.size,
+        durationSeconds,
+      });
+
+      if (error.killed) {
+        return res.status(504).json({
+          message: "Video processing took too long. Try a shorter or lower-resolution clip.",
+        });
+      }
+
       return res.status(422).json({
         message: "Unable to process this clip. Try a shorter MP4 or MOV video.",
       });
     }
+
+    const processingFinishedAt = Date.now();
 
     // Store the converted MP4 privately before attaching it to the stop.
     const storageKey = `trip-videos/${id}/${stopId}/${randomUUID()}.mp4`;
@@ -1000,6 +1022,15 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
       });
     }
 
+    console.info("Trip video upload completed:", {
+      inputBytes: req.file.size,
+      outputBytes: size,
+      durationSeconds,
+      receiveMs: uploadFinishedAt - uploadStartedAt,
+      processingMs: processingFinishedAt - uploadFinishedAt,
+      saveMs: Date.now() - processingFinishedAt,
+    });
+
     return res.status(201).json({
       message: "Video added successfully.",
       trip: updatedTrip,
@@ -1009,7 +1040,7 @@ router.post("/:id/stops/:stopId/videos", async (req, res) => {
       const tooLarge = error.code === "LIMIT_FILE_SIZE";
       return res.status(tooLarge ? 413 : 400).json({
         message: tooLarge
-          ? "Choose a video that is 25 MiB or smaller."
+          ? `Choose a video that is ${MAX_VIDEO_MIB} MiB or smaller.`
           : "Upload one video at a time.",
       });
     }
