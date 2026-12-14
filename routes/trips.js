@@ -49,6 +49,58 @@ const spaces = new S3Client({
   },
 });
 
+// Validate optional manually entered flight records, including group arrivals.
+function validateFlights(value) {
+  if (!Array.isArray(value) || value.length > 20) {
+    return { error: "Add up to 20 flights per destination." };
+  }
+
+  const flights = [];
+  const limits = {
+    airline: 100,
+    flightNumber: 20,
+    departureAirportCode: 3,
+    arrivalAirportCode: 3,
+    departureTime: 16,
+    arrivalTime: 16,
+    travelers: 150,
+  };
+
+  for (const entry of value) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      return { error: "Invalid flight details." };
+    }
+
+    const flight = {};
+    for (const [field, limit] of Object.entries(limits)) {
+      const input = entry[field] ?? "";
+      if (typeof input !== "string" || input.trim().length > limit) {
+        return { error: "Check the length and format of your flight details." };
+      }
+      const text = input.trim();
+      if (!text) continue;
+
+      if (field.endsWith("AirportCode") && !/^[A-Z0-9]{3}$/i.test(text)) {
+        return { error: "Enter three-character airport codes for flight details." };
+      }
+      if (field.endsWith("Time")) {
+        const date = new Date(text + ":00Z");
+        if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(text) ||
+            Number.isNaN(date.getTime()) ||
+            date.toISOString().slice(0, 16) !== text) {
+          return { error: "Enter valid local departure and arrival dates and times." };
+        }
+      }
+      flight[field] = field.endsWith("AirportCode") || field === "flightNumber"
+        ? text.toUpperCase()
+        : text;
+    }
+    if (Object.keys(flight).length) flights.push(flight);
+  }
+
+  return { flights };
+}
+
 function validateGettingThere(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return { error: "Invalid Getting there details." };
@@ -104,12 +156,19 @@ function validateGettingThere(value) {
   }
 
   const airportName = arrivalAirportName.trim();
+  let flights;
+  if (value.flights !== undefined) {
+    const checked = validateFlights(value.flights);
+    if (checked.error) return checked;
+    flights = checked.flights;
+  }
 
   return {
     plan: {
       mode,
       arrivalAirportCode: code,
       ...(airportName && { arrivalAirportName: airportName }),
+      ...(flights !== undefined && { flights }),
       note: note.trim(),
     },
   };
@@ -1777,83 +1836,9 @@ router.post("/:id/stops", async (req, res) => {
     let travelPlan;
 
     if (gettingThere !== undefined) {
-      if (
-        gettingThere === null ||
-        typeof gettingThere !== "object" ||
-        Array.isArray(gettingThere)
-      ) {
-        return res.status(400).json({
-          message: "Invalid Getting there details.",
-        });
-      }
-
-      const {
-        mode,
-        arrivalAirportCode = "",
-        departurePlace = "",
-        note = "",
-      } = gettingThere;
-
-      if (!["flight", "drive"].includes(mode)) {
-        return res.status(400).json({
-          message: "Choose Flight or Drive for Getting there.",
-        });
-      }
-
-      if (typeof note !== "string" || note.trim().length > 300) {
-        return res.status(400).json({
-          message: "The travel note must be 300 characters or fewer.",
-        });
-      }
-
-      travelPlan = { mode, note: note.trim() };
-
-      if (mode === "flight") {
-        const arrivalCode =
-          typeof arrivalAirportCode === "string"
-            ? arrivalAirportCode.trim().toUpperCase()
-            : "";
-
-        if (!/^[A-Z0-9]{3}$/.test(arrivalCode)) {
-          return res.status(400).json({
-            message:
-              "Choose an arrival airport with a valid three-character code.",
-          });
-        }
-
-        travelPlan.arrivalAirportCode = arrivalCode;
-
-        const { arrivalAirportName = "" } = gettingThere;
-
-        if (
-          typeof arrivalAirportName !== "string" ||
-          arrivalAirportName.trim().length > 200
-        ) {
-          return res.status(400).json({
-            message:
-              "The arrival airport name must be 200 characters or fewer.",
-          });
-        }
-
-        const airportName = arrivalAirportName.trim();
-
-        if (airportName) {
-          travelPlan.arrivalAirportName = airportName;
-        }
-      }
-
-      if (mode === "drive") {
-        if (
-          typeof departurePlace !== "string" ||
-          departurePlace.trim().length > 150
-        ) {
-          return res.status(400).json({
-            message: "The starting place must be 150 characters or fewer.",
-          });
-        }
-
-        travelPlan.departurePlace = departurePlace.trim();
-      }
+      const { plan, error } = validateGettingThere(gettingThere);
+      if (error) return res.status(400).json({ message: error });
+      travelPlan = plan;
     }
 
     const trip = await Trip.findOne({
@@ -2023,7 +2008,16 @@ router.patch("/:id/stops/:stopId", async (req, res) => {
         return res.status(400).json({ message: error });
       }
 
-      updates[gettingTherePath] = plan;
+      if (plan.mode === "flight" && plan.flights === undefined) {
+        // Older clients may edit the airport without sending flight records.
+        for (const [field, value] of Object.entries(plan)) {
+          updates[`${gettingTherePath}.${field}`] = value;
+        }
+        updates[`${gettingTherePath}.arrivalAirportName`] =
+          plan.arrivalAirportName ?? "";
+      } else {
+        updates[gettingTherePath] = plan;
+      }
     }
 
     const update = {};
