@@ -58,7 +58,7 @@ function validateFlights(value) {
   const flights = [];
   const limits = {
     airline: 100,
-    flightNumber: 20,
+    flightNumber: 7,
     departureAirportCode: 3,
     arrivalAirportCode: 3,
     departureTime: 16,
@@ -80,6 +80,12 @@ function validateFlights(value) {
       const text = input.trim();
       if (!text) continue;
 
+      if (field === "flightNumber") {
+        // Keep existing carrier prefixes and leading zeroes.
+        if (!/^(?:(?:[A-Z][A-Z0-9]|[0-9][A-Z]) ?)?[0-9]{1,4}$/i.test(text)) {
+          return { error: "Flight numbers must contain 1 to 4 digits after the airline code." };
+        }
+      }
       if (field.endsWith("AirportCode") && !/^[A-Z0-9]{3}$/i.test(text)) {
         return { error: "Enter three-character airport codes for flight details." };
       }
@@ -94,6 +100,12 @@ function validateFlights(value) {
       flight[field] = field.endsWith("AirportCode") || field === "flightNumber"
         ? text.toUpperCase()
         : text;
+    }
+    if (entry.flightType) {
+      if (!["outbound", "connecting", "return", "additionalTraveler", "other"].includes(entry.flightType)) {
+        return { error: "Choose a valid flight type." };
+      }
+      if (Object.keys(flight).length) flight.flightType = entry.flightType;
     }
     if (Object.keys(flight).length) flights.push(flight);
   }
@@ -255,6 +267,7 @@ router.get("/shared/:token", async (req, res) => {
 });
 
 router.use(requireAuth);
+router.post("/import-flights", ...require("./flightImport")(validateFlights));
 
 // Report sharing status for a trip the signed-in user owns.
 router.get("/:id/share", async (req, res) => {

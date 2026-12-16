@@ -21,8 +21,12 @@ const tripStopMediaSchema = new mongoose.Schema({
 // Flight times are entered in the local time of the respective airport.
 const flightDetailsSchema = new mongoose.Schema(
   {
+    flightType: { type: String, enum: ["outbound", "connecting", "return", "additionalTraveler", "other"] },
     airline: { type: String, trim: true, maxlength: 100 },
-    flightNumber: { type: String, trim: true, uppercase: true, maxlength: 20 },
+    flightNumber: {
+      type: String, trim: true, uppercase: true, maxlength: 7,
+      match: /^(?:(?:[A-Z][A-Z0-9]|[0-9][A-Z]) ?)?[0-9]{1,4}$/,
+    },
     departureAirportCode: { type: String, trim: true, uppercase: true, match: /^[A-Z0-9]{3}$/ },
     arrivalAirportCode: { type: String, trim: true, uppercase: true, match: /^[A-Z0-9]{3}$/ },
     departureTime: { type: String, maxlength: 16 },
